@@ -1,0 +1,25 @@
+{
+    "perl": "6.d",
+    "name": "App::MonitorManager",
+    "version": "0.1.0",
+    "description": "A Raku-based monitor configuration manager using xrandr",
+    "authors": [
+        "Sam Gillespie"
+    ],
+    "license": "Artistic-2.0",
+    "provides": {
+        "App::MonitorManager::Monitor": "lib/App/MonitorManager/Monitor.rakumod"
+    },
+    "depends": [],
+    "test-depends": [
+        "JSON::Fast",
+        "Test"
+    ],
+    "tags": [
+        "monitor",
+        "xrandr",
+        "display",
+        "configuration"
+    ],
+    "source-url": "https://github.com/samgwise/App-MonitorManager.git"
+}

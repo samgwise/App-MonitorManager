@@ -1,0 +1,90 @@
+#!/usr/bin/env raku
+
+use v6.d;
+use Test;
+use JSON::Fast;
+use lib 'lib';
+use App::MonitorManager::Monitor;
+
+plan 6;
+
+# Feature: Project metadata validation
+subtest 'META6.json structure and validity', {
+    plan 3;
+    
+    ok 'META6.json'.IO.e, 'META6.json file exists';
+    
+    my $meta-content;
+    lives-ok { $meta-content = 'META6.json'.IO.slurp }, 'META6.json can be read';
+    
+    my $meta;
+    lives-ok { $meta = from-json($meta-content) }, 'META6.json contains valid JSON';
+};
+
+# Feature: Module loading and basic functionality
+subtest 'Module can be loaded without errors', {
+    plan 3;
+    
+    use-ok 'App::MonitorManager::Monitor', 'Monitor module loads successfully';
+    
+    my $display;
+    lives-ok { 
+        $display = Display.new(
+            name => 'TEST-1',
+            connected => True,
+            active => False,
+            primary => False
+        );
+    }, 'Display class can be instantiated';
+    
+    isa-ok $display, Display, 'Display object created correctly';
+};
+
+# Feature: Core parsing function availability
+subtest 'Core parsing functions are available', {
+    plan 5;
+    
+    ok &parse-xrandr-output.defined, 'parse-xrandr-output function is defined';
+    ok &filter-connected-displays.defined, 'filter-connected-displays function is defined';
+    ok &filter-active-displays.defined, 'filter-active-displays function is defined';
+    ok &find-primary-display.defined, 'find-primary-display function is defined';
+    ok &find-laptop-display.defined, 'find-laptop-display function is defined';
+};
+
+# Feature: Information processing functions availability
+subtest 'Information processing functions are available', {
+    plan 7;
+    
+    ok &calculate-total-resolution.defined, 'calculate-total-resolution function is defined';
+    ok &find-minimum-resolution.defined, 'find-minimum-resolution function is defined';
+    ok &find-maximum-resolution.defined, 'find-maximum-resolution function is defined';
+    ok &validate-multi-monitor-config.defined, 'validate-multi-monitor-config function is defined';
+    ok &validate-mirror-config.defined, 'validate-mirror-config function is defined';
+    ok &get-display-summary.defined, 'get-display-summary function is defined';
+    ok &analyze-display-layout.defined, 'analyze-display-layout function is defined';
+};
+
+# Feature: System integration functions availability (but not tested for system changes)
+subtest 'System integration functions are defined', {
+    plan 4;
+    
+    ok &get-displays.defined, 'get-displays function is defined';
+    ok &get-connected-displays.defined, 'get-connected-displays function is defined';
+    ok &get-active-displays.defined, 'get-active-displays function is defined';
+    ok &get-primary-display.defined, 'get-primary-display function is defined';
+    
+    # Note: We're only testing that the functions exist, not calling them
+    # as they would make system calls to xrandr
+};
+
+# Feature: File structure validation
+subtest 'Project file structure is correct', {
+    plan 4;
+    
+    ok 'META6.json'.IO.e, 'META6.json exists';
+    ok 'bin/monitor-manager.raku'.IO.e, 'Main script exists';
+    ok 'lib/App/MonitorManager/Monitor.rakumod'.IO.e, 'Monitor module exists';
+    ok 'README.md'.IO.e, 'README.md exists';
+};
+
+done-testing;

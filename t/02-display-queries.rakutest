@@ -1,0 +1,221 @@
+#!/usr/bin/env raku
+
+use v6.d;
+use Test;
+use lib 'lib';
+use App::MonitorManager::Monitor;
+
+plan 8;
+
+# Helper function to create test displays
+sub create-test-displays() {
+    return [
+        Display.new(
+            name => 'eDP-1',
+            connected => True,
+            active => True,
+            primary => True,
+            resolution => '1920x1080',
+            position => '0x0',
+            available-modes => ['1920x1080', '1680x1050'],
+            preferred-mode => '1920x1080'
+        ),
+        Display.new(
+            name => 'HDMI-1',
+            connected => True,
+            active => True,
+            primary => False,
+            resolution => '2560x1440',
+            position => '1920x0',
+            available-modes => ['2560x1440', '1920x1080'],
+            preferred-mode => '2560x1440'
+        ),
+        Display.new(
+            name => 'DP-1',
+            connected => True,
+            active => False,
+            primary => False,
+            resolution => '',
+            position => '',
+            available-modes => ['1920x1080', '1680x1050'],
+            preferred-mode => '1920x1080'
+        ),
+        Display.new(
+            name => 'DP-2',
+            connected => False,
+            active => False,
+            primary => False,
+            resolution => '',
+            position => '',
+            available-modes => [],
+            preferred-mode => ''
+        )
+    ];
+}
+
+# Feature: Connected display filtering
+subtest 'Filter connected displays', {
+    plan 4;
+    
+    my @displays = create-test-displays();
+    my @connected = filter-connected-displays(@displays);
+    
+    is +@connected, 3, 'Correct number of connected displays';
+    ok @connected.all.connected, 'All filtered displays are connected';
+    ok @connected.first(*.name eq 'eDP-1').defined, 'eDP-1 in connected list';
+    ok @connected.first(*.name eq 'HDMI-1').defined, 'HDMI-1 in connected list';
+};
+
+# Feature: Active display filtering  
+subtest 'Filter active displays', {
+    plan 4;
+    
+    my @displays = create-test-displays();
+    my @active = filter-active-displays(@displays);
+    
+    is +@active, 2, 'Correct number of active displays';
+    ok @active.all.active, 'All filtered displays are active';
+    ok @active.first(*.name eq 'eDP-1').defined, 'eDP-1 in active list';
+    ok @active.first(*.name eq 'HDMI-1').defined, 'HDMI-1 in active list';
+};
+
+# Feature: Primary display detection
+subtest 'Find primary display', {
+    plan 4;
+    
+    my @displays = create-test-displays();
+    my $primary = find-primary-display(@displays);
+    
+    ok $primary.defined, 'Primary display found';
+    is $primary.name, 'eDP-1', 'Correct primary display identified';
+    ok $primary.primary, 'Found display is marked as primary';
+    ok $primary.active, 'Primary display is active';
+};
+
+subtest 'Find primary display when none explicitly marked', {
+    plan 3;
+    
+    my @displays = [
+        Display.new(
+            name => 'HDMI-1',
+            connected => True,
+            active => True,
+            primary => False,
+            resolution => '1920x1080',
+            position => '0x0'
+        ),
+        Display.new(
+            name => 'DP-1',
+            connected => True,
+            active => False,
+            primary => False,
+            resolution => '',
+            position => ''
+        )
+    ];
+    
+    my $primary = find-primary-display(@displays);
+    
+    ok $primary.defined, 'Primary display found (fallback to active)';
+    is $primary.name, 'HDMI-1', 'First active display chosen as primary';
+    ok $primary.active, 'Fallback primary display is active';
+};
+
+# Feature: Laptop display detection
+subtest 'Find laptop display', {
+    plan 3;
+    
+    my @displays = create-test-displays();
+    my $laptop = find-laptop-display(@displays);
+    
+    ok $laptop.defined, 'Laptop display found';
+    is $laptop.name, 'eDP-1', 'Correct laptop display identified (eDP)';
+    ok $laptop.connected, 'Laptop display is connected';
+};
+
+subtest 'Find laptop display when no eDP available', {
+    plan 3;
+    
+    my @displays = [
+        Display.new(
+            name => 'HDMI-1',
+            connected => True,
+            active => True,
+            primary => False,
+            resolution => '1920x1080',
+            position => '0x0'
+        ),
+        Display.new(
+            name => 'DP-1',
+            connected => False,
+            active => False,
+            primary => False,
+            resolution => '',
+            position => ''
+        )
+    ];
+    
+    my $laptop = find-laptop-display(@displays);
+    
+    ok $laptop.defined, 'Laptop display found (fallback)';
+    is $laptop.name, 'HDMI-1', 'First connected display chosen as laptop fallback';
+    ok $laptop.connected, 'Fallback laptop display is connected';
+};
+
+# Feature: Edge cases and empty arrays
+subtest 'Handle empty display arrays', {
+    plan 4;
+    
+    my @empty = [];
+    
+    my @connected = filter-connected-displays(@empty);
+    my @active = filter-active-displays(@empty);
+    my $primary = find-primary-display(@empty);
+    my $laptop = find-laptop-display(@empty);
+    
+    is +@connected, 0, 'Empty array returns no connected displays';
+    is +@active, 0, 'Empty array returns no active displays';
+    nok $primary.defined, 'Empty array returns no primary display';
+    nok $laptop.defined, 'Empty array returns no laptop display';
+};
+
+# Feature: Complex filtering scenarios
+subtest 'Complex filtering scenarios', {
+    plan 6;
+    
+    # All displays disconnected
+    my @all-disconnected = [
+        Display.new(name => 'eDP-1', connected => False, active => False, primary => False),
+        Display.new(name => 'HDMI-1', connected => False, active => False, primary => False)
+    ];
+    
+    my @connected = filter-connected-displays(@all-disconnected);
+    my @active = filter-active-displays(@all-disconnected);
+    
+    is +@connected, 0, 'No connected displays when all disconnected';
+    is +@active, 0, 'No active displays when all disconnected';
+    
+    # Connected but not active
+    my @connected-not-active = [
+        Display.new(name => 'HDMI-1', connected => True, active => False, primary => False),
+        Display.new(name => 'DP-1', connected => True, active => False, primary => False)
+    ];
+    
+    @connected = filter-connected-displays(@connected-not-active);
+    @active = filter-active-displays(@connected-not-active);
+    
+    is +@connected, 2, 'Connected displays found when connected but not active';
+    is +@active, 0, 'No active displays when connected but not active';
+    
+    # Multiple primary displays (edge case)
+    my @multiple-primary = [
+        Display.new(name => 'eDP-1', connected => True, active => True, primary => True),
+        Display.new(name => 'HDMI-1', connected => True, active => True, primary => True)
+    ];
+    
+    my $primary = find-primary-display(@multiple-primary);
+    ok $primary.defined, 'Primary found even with multiple primary displays';
+    is $primary.name, 'eDP-1', 'First primary display returned in case of multiples';
+};
+
+done-testing;

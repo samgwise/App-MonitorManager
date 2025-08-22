@@ -1,0 +1,192 @@
+#!/usr/bin/env raku
+
+use v6.d;
+use Test;
+use lib 'lib';
+use App::MonitorManager::Monitor;
+
+plan 7;
+
+# Feature: Display Class Creation and String Representation
+subtest 'Display class basic functionality', {
+    plan 4;
+    
+    my $display = Display.new(
+        name => 'eDP-1',
+        connected => True,
+        active => True,
+        primary => True,
+        resolution => '1920x1080',
+        position => '0x0',
+        rotation => 'normal',
+        available-modes => ['1920x1080', '1680x1050'],
+        preferred-mode => '1920x1080'
+    );
+    
+    isa-ok $display, Display, 'Display object creation';
+    is $display.name, 'eDP-1', 'Display name correct';
+    is $display.connected, True, 'Display connection status correct';
+    like $display.Str, /eDP\-1.*connected.*active.*primary/, 'Display string representation includes status';
+};
+
+# Feature: Basic xrandr output parsing
+subtest 'Single display parsing - laptop only', {
+    plan 8;
+    
+    my $laptop-only-output = q:to/OUTPUT/;
+        Screen 0: minimum 320 x 200, current 1920 x 1080, maximum 16384 x 16384
+        eDP-1 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 344mm x 193mm
+           1920x1080     60.02*+  59.96    59.93  
+           1680x1050     59.95    59.88  
+           1400x1050     59.98  
+           1600x900      59.99    59.94    60.00  
+           1280x1024     60.02  
+        HDMI-1 disconnected (normal left inverted right x axis y axis)
+        DP-1 disconnected (normal left inverted right x axis y axis)
+        OUTPUT
+    
+    my @displays = parse-xrandr-output($laptop-only-output);
+    
+    is +@displays, 3, 'Parsed correct number of displays';
+    
+    my $edp = @displays.first(*.name eq 'eDP-1');
+    ok $edp.defined, 'Found eDP-1 display';
+    is $edp.connected, True, 'eDP-1 is connected';
+    is $edp.active, True, 'eDP-1 is active';
+    is $edp.primary, True, 'eDP-1 is primary';
+    is $edp.resolution, '1920x1080', 'eDP-1 resolution correct';
+    is $edp.position, '0x0', 'eDP-1 position correct';
+    is +$edp.available-modes, 5, 'eDP-1 has correct number of available modes';
+};
+
+subtest 'Multi-display parsing - laptop and external monitor', {
+    plan 10;
+    
+    my $multi-display-output = q:to/OUTPUT/;
+        Screen 0: minimum 320 x 200, current 3840 x 1080, maximum 16384 x 16384
+        eDP-1 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 344mm x 193mm
+           1920x1080     60.02*+  59.96    59.93  
+           1680x1050     59.95    59.88  
+        HDMI-1 connected 1920x1080+1920+0 (normal left inverted right x axis y axis) 510mm x 287mm
+           1920x1080     60.00 +  74.97    50.00    59.93  
+           1680x1050     59.95  
+           1280x1024     75.02    60.02  
+        DP-1 disconnected (normal left inverted right x axis y axis)
+        OUTPUT
+    
+    my @displays = parse-xrandr-output($multi-display-output);
+    
+    is +@displays, 3, 'Parsed correct number of displays';
+    
+    my $edp = @displays.first(*.name eq 'eDP-1');
+    my $hdmi = @displays.first(*.name eq 'HDMI-1');
+    my $dp = @displays.first(*.name eq 'DP-1');
+    
+    # Test eDP-1
+    ok $edp.defined, 'Found eDP-1 display';
+    is $edp.connected, True, 'eDP-1 is connected';
+    is $edp.primary, True, 'eDP-1 is primary';
+    
+    # Test HDMI-1
+    ok $hdmi.defined, 'Found HDMI-1 display';
+    is $hdmi.connected, True, 'HDMI-1 is connected';
+    is $hdmi.active, True, 'HDMI-1 is active';
+    is $hdmi.position, '1920x0', 'HDMI-1 position correct';
+    
+    # Test DP-1
+    ok $dp.defined, 'Found DP-1 display';
+    is $dp.connected, False, 'DP-1 is disconnected';
+};
+
+subtest 'Available modes parsing', {
+    plan 6;
+    
+    my $modes-output = q:to/OUTPUT/;
+        eDP-1 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 344mm x 193mm
+           1920x1080     60.02*+  59.96    59.93  
+           1680x1050     59.95    59.88  
+           1400x1050     59.98  
+           1600x900      59.99    59.94    60.00  
+        HDMI-1 disconnected (normal left inverted right x axis y axis)
+        OUTPUT
+    
+    my @displays = parse-xrandr-output($modes-output);
+    my $edp = @displays.first(*.name eq 'eDP-1');
+    
+    ok $edp.defined, 'Found eDP-1 display';
+    is +$edp.available-modes, 4, 'Correct number of available modes';
+    is $edp.available-modes[0], '1920x1080', 'First mode correct';
+    is $edp.available-modes[1], '1680x1050', 'Second mode correct';
+    is $edp.preferred-mode, '1920x1080', 'Preferred mode identified correctly';
+    ok '1600x900' (elem) $edp.available-modes, 'Available modes contains expected resolution';
+};
+
+subtest 'Rotation parsing', {
+    plan 3;
+    
+    my $rotated-output = q:to/OUTPUT/;
+        eDP-1 connected primary 1920x1080+0+0 left (normal left inverted right x axis y axis) 344mm x 193mm
+           1920x1080     60.02*+
+        HDMI-1 connected 1080x1920+1920+0 right (normal left inverted right x axis y axis) 510mm x 287mm  
+           1920x1080     60.00 +
+        OUTPUT
+    
+    my @displays = parse-xrandr-output($rotated-output);
+    my $edp = @displays.first(*.name eq 'eDP-1');
+    my $hdmi = @displays.first(*.name eq 'HDMI-1');
+    
+    is $edp.rotation, 'left', 'eDP-1 rotation parsed correctly';
+    is $hdmi.rotation, 'right', 'HDMI-1 rotation parsed correctly';
+    ok $hdmi.active, 'Rotated HDMI-1 is still active';
+};
+
+subtest 'Edge cases and malformed input', {
+    plan 4;
+    
+    # Empty input
+    my @empty = parse-xrandr-output('');
+    is +@empty, 0, 'Empty input returns empty array';
+    
+    # Input with no displays
+    my @no-displays = parse-xrandr-output('Screen 0: minimum 320 x 200, current 1920 x 1080, maximum 16384 x 16384');
+    is +@no-displays, 0, 'Input with no displays returns empty array';
+    
+    # Malformed display line
+    my $malformed-output = q:to/OUTPUT/;
+        eDP-1 connected primary 1920x1080+0+0
+        malformed line that should be ignored
+           1920x1080     60.02*+
+        HDMI-1 disconnected
+        OUTPUT
+    
+    my @displays = parse-xrandr-output($malformed-output);
+    is +@displays, 2, 'Malformed lines are ignored, valid displays parsed';
+    ok @displays.first(*.name eq 'eDP-1').defined, 'Valid display still parsed correctly';
+};
+
+subtest 'Display names with numbers and special characters', {
+    plan 6;
+    
+    my $special-names-output = q:to/OUTPUT/;
+        eDP-1-2 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 344mm x 193mm
+           1920x1080     60.02*+
+        HDMI-A-1 connected 1920x1080+1920+0 (normal left inverted right x axis y axis) 510mm x 287mm
+           1920x1080     60.00 +
+        DP-2-1 disconnected (normal left inverted right x axis y axis)
+        OUTPUT
+    
+    my @displays = parse-xrandr-output($special-names-output);
+    
+    is +@displays, 3, 'Parsed correct number of displays with special names';
+    ok @displays.first(*.name eq 'eDP-1-2').defined, 'Display with hyphen and numbers parsed';
+    ok @displays.first(*.name eq 'HDMI-A-1').defined, 'Display with letters and numbers parsed';
+    ok @displays.first(*.name eq 'DP-2-1').defined, 'Display with multiple hyphens parsed';
+    
+    my $edp = @displays.first(*.name eq 'eDP-1-2');
+    my $hdmi = @displays.first(*.name eq 'HDMI-A-1');
+    
+    ok $edp.primary, 'Primary status parsed for complex name';
+    ok $hdmi.active, 'Active status parsed for complex name';
+};
+
+done-testing;

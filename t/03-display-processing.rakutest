@@ -1,0 +1,272 @@
+#!/usr/bin/env raku
+
+use v6.d;
+use Test;
+use lib 'lib';
+use App::MonitorManager::Monitor;
+
+plan 9;
+
+# Helper function to create test displays with various configurations
+sub create-processing-test-displays() {
+    return [
+        Display.new(
+            name => 'eDP-1',
+            connected => True,
+            active => True,
+            primary => True,
+            resolution => '1920x1080',
+            position => '0x0',
+            available-modes => ['1920x1080', '1680x1050', '1280x720'],
+            preferred-mode => '1920x1080'
+        ),
+        Display.new(
+            name => 'HDMI-1',
+            connected => True,
+            active => True,
+            primary => False,
+            resolution => '2560x1440',
+            position => '1920x0',
+            available-modes => ['2560x1440', '1920x1080', '1680x1050'],
+            preferred-mode => '2560x1440'
+        ),
+        Display.new(
+            name => 'DP-1',
+            connected => True,
+            active => False,
+            primary => False,
+            resolution => '',
+            position => '',
+            available-modes => ['3840x2160', '2560x1440', '1920x1080'],
+            preferred-mode => '3840x2160'
+        ),
+        Display.new(
+            name => 'DP-2',
+            connected => False,
+            active => False,
+            primary => False,
+            resolution => '',
+            position => '',
+            available-modes => [],
+            preferred-mode => ''
+        )
+    ];
+}
+
+# Feature: Resolution calculations and analysis
+subtest 'Calculate total resolution from active displays', {
+    plan 4;
+    
+    my @displays = create-processing-test-displays();
+    my $total-res = calculate-total-resolution(@displays);
+    
+    is $total-res, '4480x1440', 'Total resolution calculated correctly for extended setup';
+    
+    # Test single display
+    my @single = [Display.new(
+        name => 'eDP-1', connected => True, active => True,
+        resolution => '1920x1080', position => '0x0'
+    )];
+    is calculate-total-resolution(@single), '1920x1080', 'Single display total resolution';
+    
+    # Test no active displays
+    my @inactive = [Display.new(
+        name => 'eDP-1', connected => True, active => False,
+        resolution => '', position => ''
+    )];
+    is calculate-total-resolution(@inactive), '0x0', 'No active displays returns 0x0';
+    
+    # Test mirrored displays (same position)
+    my @mirrored = [
+        Display.new(name => 'eDP-1', connected => True, active => True, 
+                   resolution => '1920x1080', position => '0x0'),
+        Display.new(name => 'HDMI-1', connected => True, active => True, 
+                   resolution => '1920x1080', position => '0x0')
+    ];
+    is calculate-total-resolution(@mirrored), '3840x1080', 'Mirrored displays sum widths correctly';
+};
+
+subtest 'Find minimum resolution among connected displays', {
+    plan 4;
+    
+    my @displays = create-processing-test-displays();
+    my $min-res = find-minimum-resolution(@displays);
+    
+    is $min-res, '1920x1080', 'Minimum resolution found correctly';
+    
+    # Test single display
+    my @single = [Display.new(
+        name => 'eDP-1', connected => True, preferred-mode => '2560x1440'
+    )];
+    is find-minimum-resolution(@single), '2560x1440', 'Single display returns its resolution as minimum';
+    
+    # Test no connected displays with preferred modes
+    my @no-preferred = [Display.new(
+        name => 'eDP-1', connected => True, preferred-mode => ''
+    )];
+    is find-minimum-resolution(@no-preferred), '', 'No preferred modes returns empty string';
+    
+    # Test disconnected displays are ignored
+    my @with-disconnected = [
+        Display.new(name => 'eDP-1', connected => True, preferred-mode => '1920x1080'),
+        Display.new(name => 'HDMI-1', connected => False, preferred-mode => '640x480')
+    ];
+    is find-minimum-resolution(@with-disconnected), '1920x1080', 'Disconnected displays ignored for minimum';
+};
+
+subtest 'Find maximum resolution among connected displays', {
+    plan 3;
+    
+    my @displays = create-processing-test-displays();
+    my $max-res = find-maximum-resolution(@displays);
+    
+    is $max-res, '3840x2160', 'Maximum resolution found correctly';
+    
+    # Test equal resolutions
+    my @equal-res = [
+        Display.new(name => 'eDP-1', connected => True, preferred-mode => '1920x1080'),
+        Display.new(name => 'HDMI-1', connected => True, preferred-mode => '1920x1080')
+    ];
+    is find-maximum-resolution(@equal-res), '1920x1080', 'Equal resolutions return the same value';
+    
+    # Test empty list
+    is find-maximum-resolution([]), '', 'Empty display list returns empty string';
+};
+
+# Feature: Configuration validation
+subtest 'Validate multi-monitor configuration', {
+    plan 4;
+    
+    my @displays = create-processing-test-displays();
+    
+    ok validate-multi-monitor-config(@displays), 'Multi-monitor config valid with multiple connected displays';
+    
+    # Single connected display
+    my @single = [
+        Display.new(name => 'eDP-1', connected => True),
+        Display.new(name => 'HDMI-1', connected => False)
+    ];
+    nok validate-multi-monitor-config(@single), 'Multi-monitor config invalid with single connected display';
+    
+    # No connected displays
+    my @none = [
+        Display.new(name => 'eDP-1', connected => False),
+        Display.new(name => 'HDMI-1', connected => False)
+    ];
+    nok validate-multi-monitor-config(@none), 'Multi-monitor config invalid with no connected displays';
+    
+    # Exactly two connected displays
+    my @two = [
+        Display.new(name => 'eDP-1', connected => True),
+        Display.new(name => 'HDMI-1', connected => True)
+    ];
+    ok validate-multi-monitor-config(@two), 'Multi-monitor config valid with exactly two connected displays';
+};
+
+subtest 'Validate mirror configuration', {
+    plan 4;
+    
+    my @displays = create-processing-test-displays();
+    
+    ok validate-mirror-config(@displays), 'Mirror config valid with multiple connected displays with preferred modes';
+    
+    # Connected but no preferred modes
+    my @no-preferred = [
+        Display.new(name => 'eDP-1', connected => True, preferred-mode => ''),
+        Display.new(name => 'HDMI-1', connected => True, preferred-mode => '')
+    ];
+    nok validate-mirror-config(@no-preferred), 'Mirror config invalid without preferred modes';
+    
+    # Single connected display
+    my @single = [
+        Display.new(name => 'eDP-1', connected => True, preferred-mode => '1920x1080')
+    ];
+    nok validate-mirror-config(@single), 'Mirror config invalid with single connected display';
+    
+    # Mixed preferred mode availability
+    my @mixed = [
+        Display.new(name => 'eDP-1', connected => True, preferred-mode => '1920x1080'),
+        Display.new(name => 'HDMI-1', connected => True, preferred-mode => '')
+    ];
+    nok validate-mirror-config(@mixed), 'Mirror config invalid when some displays lack preferred modes';
+};
+
+# Feature: Display summary generation
+subtest 'Generate display summary', {
+    plan 8;
+    
+    my @displays = create-processing-test-displays();
+    my %summary = get-display-summary(@displays);
+    
+    is %summary<total>, 4, 'Total display count correct';
+    is %summary<connected>, 3, 'Connected display count correct';
+    is %summary<active>, 2, 'Active display count correct';
+    is %summary<primary-count>, 1, 'Primary display count correct';
+    is %summary<total-resolution>, '4480x1440', 'Total resolution correct in summary';
+    is %summary<min-resolution>, '1920x1080', 'Minimum resolution correct in summary';
+    is %summary<max-resolution>, '3840x2160', 'Maximum resolution correct in summary';
+    
+    # Test empty display list
+    my %empty-summary = get-display-summary([]);
+    is %empty-summary<total>, 0, 'Empty display list summary correct';
+};
+
+# Feature: Layout analysis
+subtest 'Analyze display layout - single display', {
+    plan 3;
+    
+    my @single = [
+        Display.new(name => 'eDP-1', connected => True, active => True, 
+                   resolution => '1920x1080', position => '0x0')
+    ];
+    
+    my %layout = analyze-display-layout(@single);
+    
+    is %layout<type>, 'single', 'Single display layout identified';
+    is %layout<display-count>, 1, 'Single display count correct';
+    is +%layout<positions>, 1, 'Single display position recorded';
+};
+
+subtest 'Analyze display layout - extended displays', {
+    plan 4;
+    
+    my @extended = [
+        Display.new(name => 'eDP-1', connected => True, active => True, 
+                   resolution => '1920x1080', position => '0x0'),
+        Display.new(name => 'HDMI-1', connected => True, active => True, 
+                   resolution => '2560x1440', position => '1920x0')
+    ];
+    
+    my %layout = analyze-display-layout(@extended);
+    
+    is %layout<type>, 'extended', 'Extended display layout identified';
+    is %layout<display-count>, 2, 'Extended display count correct';
+    is +%layout<positions>, 2, 'Both display positions recorded';
+    is %layout<positions>[1]<name>, 'HDMI-1', 'Second display name correct in position data';
+};
+
+subtest 'Analyze display layout - mirrored displays', {
+    plan 4;
+    
+    my @mirrored = [
+        Display.new(name => 'eDP-1', connected => True, active => True, 
+                   resolution => '1920x1080', position => '0x0'),
+        Display.new(name => 'HDMI-1', connected => True, active => True, 
+                   resolution => '1920x1080', position => '0x0')
+    ];
+    
+    my %layout = analyze-display-layout(@mirrored);
+    
+    is %layout<type>, 'mirrored', 'Mirrored display layout identified';
+    is %layout<display-count>, 2, 'Mirrored display count correct';
+    is +%layout<positions>, 2, 'Both mirrored display positions recorded';
+    
+    # Test no active displays
+    my @none-active = [
+        Display.new(name => 'eDP-1', connected => True, active => False)
+    ];
+    my %no-layout = analyze-display-layout(@none-active);
+    is %no-layout<type>, 'none', 'No active displays layout identified';
+};
+
+done-testing;
