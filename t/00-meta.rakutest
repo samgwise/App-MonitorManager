@@ -82,7 +82,7 @@ subtest 'Project file structure is correct', {
     plan 4;
     
     ok 'META6.json'.IO.e, 'META6.json exists';
-    ok 'bin/monitor-manager.raku'.IO.e, 'Main script exists';
+    ok 'bin/monitor-manager'.IO.e, 'Main script exists';
     ok 'lib/App/MonitorManager/Monitor.rakumod'.IO.e, 'Monitor module exists';
     ok 'README.md'.IO.e, 'README.md exists';
 };
