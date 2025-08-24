@@ -7,7 +7,7 @@ A Raku-based monitor configuration manager using xrandr for Linux systems.
 - **List displays**: Show connected displays and their available modes via popup notifications and console output
 - **Refresh configuration**: Restart display configuration to fix connection issues  
 - **Multi-monitor setup**: Configure displays side-by-side at their native resolutions
-- **Mirror displays**: Set up mirrored displays optimized for the lowest resolution display
+- **Mirror displays**: Set up mirrored displays using the largest common resolution available to all displays
 - **Single display mode**: Use only one display (prioritizes laptop displays)
 
 ## Installation
@@ -57,7 +57,7 @@ The application uses `xrandr` to:
 - **list**: Parses `xrandr --query` output and shows display information
 - **refresh**: Runs `xrandr --auto` to refresh all displays
 - **multi**: Places displays side-by-side at their preferred resolutions
-- **mirror**: Sets all displays to the same (lowest) resolution at position 0x0
+- **mirror**: Sets all displays to the largest common resolution (shared by all displays) at position 0x0, with fallback to lowest resolution if no common resolution found
 - **mono**: Turns off all displays except the primary one (prefers laptop displays)
 
 ## Project Structure

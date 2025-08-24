@@ -160,6 +160,41 @@ sub find-maximum-resolution(@displays --> Str) is export {
     return $max-resolution;
 }
 
+sub find-common-resolutions(@displays --> Array[Str]) is export {
+    my @connected = @displays.grep(*.connected);
+    return Array[Str].new if @connected.elems < 2;
+    
+    # Start with the first display's available modes as the initial set
+    my Str @common = @connected[0].available-modes;
+    
+    # Intersect with each subsequent display's available modes
+    for @connected[1..*] -> $display {
+        @common = @common.grep(-> $mode { $mode (elem) $display.available-modes });
+    }
+    
+    return @common;
+}
+
+sub find-largest-common-resolution(@displays --> Str) is export {
+    my @common = find-common-resolutions(@displays);
+    return '' if @common.elems == 0;
+    
+    my $max-pixels = 0;
+    my $best-resolution = '';
+    
+    for @common -> $resolution {
+        if $resolution ~~ /(\d+)x(\d+)/ {
+            my $pixels = $0.Int * $1.Int;
+            if $pixels > $max-pixels {
+                $max-pixels = $pixels;
+                $best-resolution = $resolution;
+            }
+        }
+    }
+    
+    return $best-resolution;
+}
+
 sub validate-multi-monitor-config(@displays --> Bool) is export {
     my @connected = @displays.grep(*.connected);
     return @connected.elems >= 2;
@@ -264,29 +299,32 @@ sub set-mirror-config() is export {
     my @connected = get-connected-displays();
     return False unless @connected > 1;
     
-    # Find the lowest resolution among connected displays
-    my $min-resolution;
-    my $min-pixels = Inf;
+    # Find the largest common resolution among all connected displays
+    my $mirror-resolution = find-largest-common-resolution(@connected);
     
-    for @connected -> $display {
-        next unless $display.preferred-mode;
-        if $display.preferred-mode ~~ /(\d+)x(\d+)/ {
-            my $pixels = $0.Int * $1.Int;
-            if $pixels < $min-pixels {
-                $min-pixels = $pixels;
-                $min-resolution = $display.preferred-mode;
+    # Fall back to minimum preferred resolution if no common resolution found
+    if !$mirror-resolution {
+        my $min-pixels = Inf;
+        for @connected -> $display {
+            next unless $display.preferred-mode;
+            if $display.preferred-mode ~~ /(\d+)x(\d+)/ {
+                my $pixels = $0.Int * $1.Int;
+                if $pixels < $min-pixels {
+                    $min-pixels = $pixels;
+                    $mirror-resolution = $display.preferred-mode;
+                }
             }
         }
     }
     
-    return False unless $min-resolution;
+    return False unless $mirror-resolution;
     
     my @cmd = 'xrandr';
     my $first = True;
     
     for @connected -> $display {
         @cmd.push: '--output', $display.name;
-        @cmd.push: '--mode', $min-resolution;
+        @cmd.push: '--mode', $mirror-resolution;
         @cmd.push: '--pos', '0x0';
         @cmd.push: '--same-as', @connected[0].name unless $first;
         

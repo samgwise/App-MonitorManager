@@ -5,7 +5,7 @@ use Test;
 use lib 'lib';
 use App::MonitorManager::Monitor;
 
-plan 9;
+plan 11;
 
 # Helper function to create test displays with various configurations
 sub create-processing-test-displays() {
@@ -131,6 +131,167 @@ subtest 'Find maximum resolution among connected displays', {
     
     # Test empty list
     is find-maximum-resolution([]), '', 'Empty display list returns empty string';
+};
+
+subtest 'Find common resolutions among connected displays', {
+    plan 6;
+    
+    # Test displays with overlapping available modes
+    my @test-displays = [
+        Display.new(
+            name => 'eDP-1',
+            connected => True,
+            available-modes => ['1920x1080', '1680x1050', '1280x720'],
+            preferred-mode => '1920x1080'
+        ),
+        Display.new(
+            name => 'HDMI-1',
+            connected => True,
+            available-modes => ['2560x1440', '1920x1080', '1680x1050'],
+            preferred-mode => '2560x1440'
+        ),
+        Display.new(
+            name => 'DP-1',
+            connected => True,
+            available-modes => ['3840x2160', '2560x1440', '1920x1080'],
+            preferred-mode => '3840x2160'
+        )
+    ];
+    
+    my @common = find-common-resolutions(@test-displays);
+    is +@common, 1, 'Found correct number of common resolutions';
+    is @common[0], '1920x1080', 'Common resolution identified correctly';
+    
+    # Test displays with no common resolutions
+    my @no-common = [
+        Display.new(
+            name => 'eDP-1',
+            connected => True,
+            available-modes => ['1920x1080', '1680x1050']
+        ),
+        Display.new(
+            name => 'HDMI-1',
+            connected => True,
+            available-modes => ['2560x1440', '3840x2160']
+        )
+    ];
+    my @no-common-result = find-common-resolutions(@no-common);
+    is +@no-common-result, 0, 'No common resolutions returns empty array';
+    
+    # Test single display
+    my @single = [
+        Display.new(
+            name => 'eDP-1',
+            connected => True,
+            available-modes => ['1920x1080', '1680x1050']
+        )
+    ];
+    my @single-result = find-common-resolutions(@single);
+    is +@single-result, 0, 'Single display returns empty array (needs at least 2 displays)';
+    
+    # Test multiple common resolutions
+    my @multi-common = [
+        Display.new(
+            name => 'eDP-1',
+            connected => True,
+            available-modes => ['1920x1080', '1680x1050', '1280x720']
+        ),
+        Display.new(
+            name => 'HDMI-1',
+            connected => True,
+            available-modes => ['1920x1080', '1680x1050', '1440x900']
+        )
+    ];
+    my @multi-result = find-common-resolutions(@multi-common);
+    is +@multi-result, 2, 'Multiple common resolutions found';
+    ok '1920x1080' (elem) @multi-result && '1680x1050' (elem) @multi-result, 'Both common resolutions present';
+};
+
+subtest 'Find largest common resolution among connected displays', {
+    plan 5;
+    
+    # Test displays with multiple common resolutions
+    my @test-displays = [
+        Display.new(
+            name => 'eDP-1',
+            connected => True,
+            available-modes => ['1920x1080', '1680x1050', '1280x720']
+        ),
+        Display.new(
+            name => 'HDMI-1',
+            connected => True,
+            available-modes => ['2560x1440', '1920x1080', '1680x1050', '1280x720']
+        )
+    ];
+    
+    my $largest = find-largest-common-resolution(@test-displays);
+    is $largest, '1920x1080', 'Largest common resolution found correctly';
+    
+    # Test displays with single common resolution
+    my @single-common = [
+        Display.new(
+            name => 'eDP-1',
+            connected => True,
+            available-modes => ['1920x1080', '1366x768']
+        ),
+        Display.new(
+            name => 'HDMI-1',
+            connected => True,
+            available-modes => ['2560x1440', '1920x1080']
+        )
+    ];
+    
+    my $single-result = find-largest-common-resolution(@single-common);
+    is $single-result, '1920x1080', 'Single common resolution returned correctly';
+    
+    # Test displays with no common resolution
+    my @no-common = [
+        Display.new(
+            name => 'eDP-1',
+            connected => True,
+            available-modes => ['1920x1080']
+        ),
+        Display.new(
+            name => 'HDMI-1',
+            connected => True,
+            available-modes => ['2560x1440']
+        )
+    ];
+    
+    my $no-result = find-largest-common-resolution(@no-common);
+    is $no-result, '', 'No common resolution returns empty string';
+    
+    # Test single display
+    my @single = [
+        Display.new(
+            name => 'eDP-1',
+            connected => True,
+            available-modes => ['1920x1080', '1680x1050']
+        )
+    ];
+    my $single-only = find-largest-common-resolution(@single);
+    is $single-only, '', 'Single display returns empty string';
+    
+    # Test disconnected displays are ignored
+    my @with-disconnected = [
+        Display.new(
+            name => 'eDP-1',
+            connected => True,
+            available-modes => ['1920x1080', '1680x1050']
+        ),
+        Display.new(
+            name => 'HDMI-1',
+            connected => True,
+            available-modes => ['1920x1080', '1280x720']
+        ),
+        Display.new(
+            name => 'DP-1',
+            connected => False,
+            available-modes => ['640x480']
+        )
+    ];
+    my $ignore-disconnected = find-largest-common-resolution(@with-disconnected);
+    is $ignore-disconnected, '1920x1080', 'Disconnected displays are ignored for common resolution';
 };
 
 # Feature: Configuration validation

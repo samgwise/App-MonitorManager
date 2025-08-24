@@ -63,7 +63,7 @@ multi sub MAIN('multi') {
 
 multi sub MAIN('mirror') {
     # Configure and update for duplicated displays
-    # Optimised for the lowest resolution display
+    # Uses the largest common resolution available to all displays
     my @connected = get-connected-displays();
     
     if @connected < 2 {
