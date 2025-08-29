@@ -27,12 +27,13 @@ multi sub MAIN('list') {
 }
 
 multi sub MAIN('refresh') {
-    # Refresh the current configuration, in case of any drop outs
-    say "Refreshing monitor configuration...";
+    # Refresh and reset monitor configuration with display cycling
+    # This cycles displays off/on to clear any misconfigurations
+    say "Refreshing monitor configuration with display cycling...";
     
     if refresh-config() {
         say "✓ Monitor configuration refreshed successfully";
-        send-notification("Monitor Manager", "Configuration refreshed successfully", 'normal');
+        send-notification("Monitor Manager", "Configuration refreshed with display cycling", 'normal');
     } else {
         say "✗ Failed to refresh monitor configuration";
         send-notification("Monitor Manager", "Failed to refresh configuration", 'critical');
@@ -105,24 +106,99 @@ multi sub MAIN('mono') {
     }
 }
 
+multi sub MAIN('projector', Str $mode = 'native') {
+    # Configure projector setup with scaling options
+    my @connected = get-connected-displays();
+    
+    if @connected < 2 {
+        say "✗ Need at least 2 connected displays for projector setup";
+        send-notification("Monitor Manager", "Need at least 2 connected displays", 'critical');
+        return;
+    }
+    
+    # Show projector status first
+    my %status = get-projector-status(get-displays());
+    
+    if !%status<scenario-detected> {
+        say "⚠ No projector scenario detected. Using standard mirror mode instead.";
+        send-notification("Monitor Manager", "No projector detected, using mirror mode", 'normal');
+        MAIN('mirror');
+        return;
+    }
+    
+    say "Detected projector scenario:";
+    say "  Laptop: %status<laptop-display> (%status<laptop-native-res>)";
+    say "  Projector: %status<projector-display> (%status<projector-native-res>)";
+    say "  XGA-compatible displays: %status<xga-compatible>";
+    say "";
+    
+    my $success = False;
+    given $mode {
+        when 'native' {
+            say "Setting up projector with native XGA resolution (1024x768)...";
+            $success = set-projector-native-config();
+        }
+        when 'scale-down' {
+            say "Setting up projector with scale-down (laptop FHD → projector XGA)...";
+            $success = set-projector-scale-down-config();
+        }
+        when 'scale-up' {
+            say "Setting up projector with scale-up (XGA → laptop FHD)...";
+            $success = set-projector-scale-up-config();
+        }
+        when 'status' {
+            say "Projector Status:";
+            my $message = "Projector Status:\n";
+            for %status.kv -> $key, $value {
+                say "  $key: $value";
+                $message ~= "  $key: $value\n";
+            }
+            send-notification("Projector Status", $message);
+            return;
+        }
+        default {
+            say "✗ Unknown projector mode: $mode";
+            say "Available modes: native, scale-down, scale-up, status";
+            return;
+        }
+    }
+    
+    if $success {
+        say "✓ Projector setup completed successfully ($mode mode)";
+        send-notification("Monitor Manager", "Projector setup completed ($mode mode)", 'normal');
+    } else {
+        say "✗ Failed to setup projector configuration";
+        send-notification("Monitor Manager", "Projector setup failed", 'critical');
+    }
+}
+
 multi sub MAIN() {
     # Show usage information
     say q:to/USAGE/;
         Monitor Manager - A Raku-based display configuration tool
         
         Usage:
-            monitor-manager.raku <mode>
+            monitor-manager <mode> [options]
         
         Modes:
-            list     - List connected displays and their information
-            refresh  - Refresh the current monitor configuration
-            multi    - Setup multi-monitor split configuration
-            mirror   - Setup mirrored display configuration
-            mono     - Setup single display configuration (laptop primary)
+            list                    - List connected displays and their information
+            refresh                 - Refresh monitor configuration with display cycling
+            multi                   - Setup multi-monitor split configuration
+            mirror                  - Setup mirrored display configuration
+            mono                    - Setup single display configuration (laptop primary)
+            projector [mode]        - Setup projector configuration with scaling
+        
+        Projector modes:
+            projector native        - Both displays at 1024x768 (default)
+            projector scale-down    - Laptop FHD, projector scales from FHD
+            projector scale-up      - Both at XGA, laptop scales up to FHD
+            projector status        - Show projector detection status
         
         Examples:
-            monitor-manager.raku list
-            monitor-manager.raku multi
-            monitor-manager.raku mirror
+            monitor-manager list
+            monitor-manager multi
+            monitor-manager mirror
+            monitor-manager projector native
+            monitor-manager projector scale-down
         USAGE
 }

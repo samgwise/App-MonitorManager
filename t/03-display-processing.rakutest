@@ -5,7 +5,7 @@ use Test;
 use lib 'lib';
 use App::MonitorManager::Monitor;
 
-plan 11;
+plan 12;
 
 # Helper function to create test displays with various configurations
 sub create-processing-test-displays() {
@@ -428,6 +428,70 @@ subtest 'Analyze display layout - mirrored displays', {
     ];
     my %no-layout = analyze-display-layout(@none-active);
     is %no-layout<type>, 'none', 'No active displays layout identified';
+};
+
+# Feature: Highest resolution detection for single displays
+subtest 'Find highest available resolution for a display', {
+    plan 6;
+    
+    # Test display where highest resolution differs from preferred
+    my $display-high = Display.new(
+        name => 'DP-1',
+        connected => True,
+        available-modes => ['3840x2160', '2560x1440', '1920x1080', '1680x1050'],
+        preferred-mode => '2560x1440'  # Preferred is lower than highest available
+    );
+    
+    my $highest = find-highest-resolution($display-high);
+    is $highest, '3840x2160', 'Highest resolution found correctly when different from preferred';
+    
+    # Test display where preferred mode is also the highest
+    my $display-match = Display.new(
+        name => 'eDP-1',
+        connected => True,
+        available-modes => ['1920x1080', '1680x1050', '1280x720'],
+        preferred-mode => '1920x1080'
+    );
+    
+    my $highest-match = find-highest-resolution($display-match);
+    is $highest-match, '1920x1080', 'Highest resolution matches preferred when it is the highest';
+    
+    # Test display with unsorted resolution list
+    my $display-unsorted = Display.new(
+        name => 'HDMI-2',
+        connected => True,
+        available-modes => ['1280x720', '3840x2160', '1920x1080', '2560x1440'],
+        preferred-mode => '1920x1080'
+    );
+    
+    my $highest-unsorted = find-highest-resolution($display-unsorted);
+    is $highest-unsorted, '3840x2160', 'Highest resolution found correctly in unsorted list';
+    
+    # Test display with no available modes (fallback to preferred)
+    my $display-no-modes = Display.new(
+        name => 'VGA-1',
+        connected => True,
+        available-modes => [],
+        preferred-mode => '1024x768'
+    );
+    
+    my $fallback = find-highest-resolution($display-no-modes);
+    is $fallback, '1024x768', 'Falls back to preferred mode when no available modes';
+    
+    # Test display with no preferred mode and no available modes
+    my $display-empty = Display.new(
+        name => 'Unknown-1',
+        connected => True,
+        available-modes => [],
+        preferred-mode => ''
+    );
+    
+    my $empty-result = find-highest-resolution($display-empty);
+    is $empty-result, '', 'Returns empty string when no modes available';
+    
+    # Test invalid input (undef display)
+    my $undef-result = find-highest-resolution(Display);
+    is $undef-result, '', 'Returns empty string for undefined display';
 };
 
 done-testing;

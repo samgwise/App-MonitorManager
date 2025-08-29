@@ -160,6 +160,33 @@ sub find-maximum-resolution(@displays --> Str) is export {
     return $max-resolution;
 }
 
+sub find-highest-resolution($display --> Str) is export {
+    # Find the highest resolution available for a single display
+    return '' unless $display;
+    
+    # If we have available modes, find the highest one
+    if $display.available-modes && +$display.available-modes {
+        my $max-pixels = 0;
+        my $highest-resolution = '';
+        
+        for $display.available-modes -> $mode {
+            if $mode ~~ /(\d+)x(\d+)/ {
+                my $pixels = $0.Int * $1.Int;
+                if $pixels > $max-pixels {
+                    $max-pixels = $pixels;
+                    $highest-resolution = $mode;
+                }
+            }
+        }
+        
+        # Return the highest found, or fallback to preferred mode
+        return $highest-resolution || $display.preferred-mode || '';
+    }
+    
+    # Fallback to preferred mode if no available modes
+    return $display.preferred-mode || '';
+}
+
 sub find-common-resolutions(@displays --> Array[Str]) is export {
     my @connected = @displays.grep(*.connected);
     return Array[Str].new if @connected.elems < 2;
@@ -344,21 +371,29 @@ sub set-mono-config($primary-display?) is export {
     
     return False unless $primary;
     
+    # Build a single command that sets framebuffer size, primary display, and turns off others
     my @cmd = 'xrandr';
     
-    for @connected -> $display {
-        @cmd.push: '--output', $display.name;
-        
-        if $display.name eq $primary.name {
-            if $display.preferred-mode {
-                @cmd.push: '--mode', $display.preferred-mode;
-            } else {
-                @cmd.push: '--auto';
-            }
-            @cmd.push: '--primary';
-        } else {
-            @cmd.push: '--off';
-        }
+    # Use the highest available resolution for the primary display
+    my $primary-resolution = find-highest-resolution($primary);
+    if !$primary-resolution {
+        # Fallback to preferred mode or a reasonable default
+        $primary-resolution = $primary.preferred-mode || '1920x1080';
+    }
+    
+    # Set framebuffer to primary display's highest resolution to avoid screen size conflicts
+    @cmd.push: '--fb', $primary-resolution;
+    
+    # Configure primary display with highest resolution
+    @cmd.push: '--output', $primary.name;
+    @cmd.push: '--mode', $primary-resolution;
+    @cmd.push: '--pos', '0x0';
+    @cmd.push: '--primary';
+    
+    # Turn off non-primary displays
+    my @secondary = @connected.grep({ $_.name ne $primary.name });
+    for @secondary -> $display {
+        @cmd.push: '--output', $display.name, '--off';
     }
     
     my $result = run(|@cmd, :out, :err);
@@ -366,11 +401,213 @@ sub set-mono-config($primary-display?) is export {
 }
 
 sub refresh-config() is export {
-    # Simple refresh - turn off and on again
-    my $result = run('xrandr', '--auto', :out, :err);
-    return $result.exitcode == 0;
+    # Enhanced refresh with display cycling to clear misconfigurations
+    
+    # Step 1: Capture current state before making changes
+    my @current-displays = get-displays();
+    my @connected = @current-displays.grep(*.connected);
+    my @active = @current-displays.grep(*.active);
+    
+    # Safety check: ensure we have at least one connected display
+    return False unless +@connected;
+    
+    # Step 2: Identify primary display to keep active during cycling
+    my $primary = @active.first(*.primary) // @active.first // @connected.first;
+    my @secondary = @connected.grep({ $_.name ne $primary.name });
+    
+    # Step 3: Cycle secondary displays off and on to clear misconfigurations
+    if @secondary {
+        # Turn off all secondary displays first
+        my @turn-off-cmd = 'xrandr';
+        for @secondary -> $display {
+            @turn-off-cmd.push: '--output', $display.name, '--off';
+        }
+        
+        my $turn-off-result = run(|@turn-off-cmd, :out, :err);
+        return False unless $turn-off-result.exitcode == 0;
+        
+        # Brief pause to allow hardware state to settle
+        sleep(0.5);
+    }
+    
+    # Step 4: Cycle primary display (carefully to avoid complete blackout)
+    if $primary {
+        # Only cycle primary if we have secondary displays to fall back to
+        if @secondary {
+            my @cycle-primary-cmd = 'xrandr';
+            @cycle-primary-cmd.push: '--output', $primary.name, '--off';
+            
+            my $cycle-result = run(|@cycle-primary-cmd, :out, :err);
+            if $cycle-result.exitcode == 0 {
+                # Brief pause
+                sleep(0.3);
+            }
+        }
+    }
+    
+    # Step 5: Restore all displays with auto configuration
+    # This clears any lingering misconfigurations and restores proper state
+    my $restore-result = run('xrandr', '--auto', :out, :err);
+    
+    # Step 6: Additional cleanup - ensure primary display is properly set
+    if $restore-result.exitcode == 0 && $primary {
+        # Give the auto configuration time to settle
+        sleep(0.5);
+        
+        # Explicitly set the primary display to ensure it's marked correctly
+        my @primary-cmd = 'xrandr';
+        @primary-cmd.push: '--output', $primary.name, '--primary';
+        
+        my $primary-result = run(|@primary-cmd, :out, :err);
+        # Don't fail the whole operation if primary setting fails
+    }
+    
+    return $restore-result.exitcode == 0;
 }
 
 sub send-notification($title, $message, $urgency = 'normal') is export {
     run('notify-send', '--urgency', $urgency, $title, $message);
+}
+
+# Projector and scaling functionality
+sub find-xga-compatible-displays(@displays) is export {
+    # Find displays that support 1024x768 (XGA) resolution
+    return @displays.grep({ $_.connected && '1024x768' (elem) $_.available-modes });
+}
+
+sub detect-projector-scenario(@displays --> Hash) is export {
+    my @connected = @displays.grep(*.connected);
+    return { type => 'none', displays => [] } if @connected.elems < 2;
+    
+    # Look for common projector patterns:
+    # 1. One high-res display (laptop) + one low-res display (projector)
+    # 2. Display with 1024x768 available (likely projector compatible)
+    
+    my @high-res = @connected.grep({ $_.preferred-mode && $_.preferred-mode ~~ /(\d+)x(\d+)/ && $0.Int * $1.Int >= 1920*1080 });
+    my @xga-capable = find-xga-compatible-displays(@connected);
+    my @low-res = @connected.grep({ $_.preferred-mode && $_.preferred-mode ~~ /(\d+)x(\d+)/ && $0.Int * $1.Int <= 1024*768 });
+    
+    if @high-res && (@low-res || @xga-capable.elems > 1) {
+        return {
+            type => 'projector-scenario',
+            laptop => @high-res[0],
+            projector => @low-res[0] // @xga-capable.first({ $_.name ne @high-res[0].name }),
+            all-displays => @connected,
+            scaling-options => <native scale-down scale-up>
+        };
+    }
+    
+    return { type => 'standard', displays => @connected };
+}
+
+sub set-projector-native-config() is export {
+    # Set both displays to 1024x768 for native XGA matching
+    my @connected = get-connected-displays();
+    my %scenario = detect-projector-scenario(@connected);
+    
+    return False unless %scenario<type> eq 'projector-scenario';
+    
+    my @cmd = ('xrandr');
+    
+    # Set laptop to 1024x768
+    if %scenario<laptop> && '1024x768' (elem) %scenario<laptop>.available-modes {
+        @cmd.push: '--output', %scenario<laptop>.name;
+        @cmd.push: '--mode', '1024x768';
+        @cmd.push: '--primary';
+    }
+    
+    # Set projector to 1024x768 and mirror
+    if %scenario<projector> {
+        @cmd.push: '--output', %scenario<projector>.name;
+        @cmd.push: '--mode', '1024x768';
+        @cmd.push: '--same-as', %scenario<laptop>.name;
+    }
+    
+    my $result = run(|@cmd, :out, :err);
+    return $result.exitcode == 0;
+}
+
+sub set-projector-scale-down-config() is export {
+    # Keep laptop at high-res, scale down content for projector
+    my @connected = get-connected-displays();
+    my %scenario = detect-projector-scenario(@connected);
+    
+    return False unless %scenario<type> eq 'projector-scenario';
+    
+    my @cmd = ('xrandr');
+    my $laptop = %scenario<laptop>;
+    my $projector = %scenario<projector>;
+    
+    # Keep laptop at preferred resolution
+    if $laptop {
+        @cmd.push: '--output', $laptop.name;
+        @cmd.push: '--mode', $laptop.preferred-mode;
+        @cmd.push: '--primary';
+    }
+    
+    # Set projector to scale from laptop resolution
+    if $projector {
+        my $projector-mode = '1024x768';
+        if $projector-mode (elem) $projector.available-modes {
+            @cmd.push: '--output', $projector.name;
+            @cmd.push: '--mode', $projector-mode;
+            @cmd.push: '--scale-from', $laptop.preferred-mode;
+            @cmd.push: '--same-as', $laptop.name;
+        }
+    }
+    
+    my $result = run(|@cmd, :out, :err);
+    return $result.exitcode == 0;
+}
+
+sub set-projector-scale-up-config() is export {
+    # Run both at XGA resolution, but scale up laptop display
+    my @connected = get-connected-displays();
+    my %scenario = detect-projector-scenario(@connected);
+    
+    return False unless %scenario<type> eq 'projector-scenario';
+    
+    my @cmd = ('xrandr');
+    my $laptop = %scenario<laptop>;
+    my $projector = %scenario<projector>;
+    
+    # Set laptop to scale up from 1024x768 to its native resolution
+    if $laptop {
+        @cmd.push: '--output', $laptop.name;
+        @cmd.push: '--mode', $laptop.preferred-mode;
+        @cmd.push: '--scale-from', '1024x768';
+        @cmd.push: '--primary';
+    }
+    
+    # Set projector to native 1024x768
+    if $projector {
+        @cmd.push: '--output', $projector.name;
+        @cmd.push: '--mode', '1024x768';
+        @cmd.push: '--same-as', $laptop.name;
+    }
+    
+    my $result = run(|@cmd, :out, :err);
+    return $result.exitcode == 0;
+}
+
+sub get-projector-status(@displays --> Hash) is export {
+    my %scenario = detect-projector-scenario(@displays);
+    my %status = (
+        scenario-detected => %scenario<type> eq 'projector-scenario',
+        laptop-display => %scenario<laptop>.?name // 'none',
+        projector-display => %scenario<projector>.?name // 'none',
+        xga-compatible => +find-xga-compatible-displays(@displays),
+        scaling-options => %scenario<scaling-options> // []
+    );
+    
+    if %scenario<laptop> {
+        %status<laptop-native-res> = %scenario<laptop>.preferred-mode;
+        %status<laptop-supports-xga> = '1024x768' (elem) %scenario<laptop>.available-modes;
+    }
+    
+    if %scenario<projector> {
+        %status<projector-native-res> = %scenario<projector>.preferred-mode;
+    }
+    
+    return %status;
 }
