@@ -430,18 +430,15 @@ sub refresh-config() is export {
         sleep(0.5);
     }
     
-    # Step 4: Cycle primary display (carefully to avoid complete blackout)
+    # Step 4: Cycle primary display
     if $primary {
-        # Only cycle primary if we have secondary displays to fall back to
-        if @secondary {
-            my @cycle-primary-cmd = 'xrandr';
-            @cycle-primary-cmd.push: '--output', $primary.name, '--off';
-            
-            my $cycle-result = run(|@cycle-primary-cmd, :out, :err);
-            if $cycle-result.exitcode == 0 {
-                # Brief pause
-                sleep(0.3);
-            }
+        my @cycle-primary-cmd = 'xrandr';
+        @cycle-primary-cmd.push: '--output', $primary.name, '--off';
+
+        my $cycle-result = run(|@cycle-primary-cmd, :out, :err);
+        if $cycle-result.exitcode == 0 {
+            # Brief pause
+            sleep(0.3);
         }
     }
     
