@@ -106,6 +106,50 @@ multi sub MAIN('mono') {
     }
 }
 
+multi sub MAIN('role') {
+    # Cycle which monitor is primary (multi-monitor) or active (mono setup)
+    my @displays = get-displays();
+    my @connected = @displays.grep(*.connected);
+    my @active = @displays.grep(*.active);
+    
+    if @connected == 0 {
+        say "✗ No connected displays found";
+        send-notification("Monitor Manager", "No connected displays found", 'critical');
+        return;
+    }
+    
+    if @connected == 1 {
+        say "⚠ Only one display connected. Role cycling requires multiple displays.";
+        send-notification("Monitor Manager", "Only one display connected", 'normal');
+        return;
+    }
+    
+    # Determine current setup type
+    my $layout = analyze-display-layout(@displays);
+    my $current-primary = find-primary-display(@displays);
+    
+    say "Cycling display role...";
+    say "Current layout: {$layout<type>}";
+    say "Current primary: {$current-primary.?name // 'none'}";
+    
+    if cycle-display-role() {
+        # Get updated state
+        my @updated-displays = get-displays();
+        my $new-primary = find-primary-display(@updated-displays);
+        my $new-layout = analyze-display-layout(@updated-displays);
+        
+        say "✓ Display role cycled successfully";
+        say "New layout: {$new-layout<type>}";
+        say "New primary: {$new-primary.?name // 'none'}";
+        
+        my $message = "Role cycled successfully\nLayout: {$new-layout<type>}\nPrimary: {$new-primary.?name // 'none'}";
+        send-notification("Monitor Manager", $message, 'normal');
+    } else {
+        say "✗ Failed to cycle display role";
+        send-notification("Monitor Manager", "Failed to cycle display role", 'critical');
+    }
+}
+
 multi sub MAIN('projector', Str $mode = 'native') {
     # Configure projector setup with scaling options
     my @connected = get-connected-displays();
@@ -186,6 +230,7 @@ multi sub MAIN() {
             multi                   - Setup multi-monitor split configuration
             mirror                  - Setup mirrored display configuration
             mono                    - Setup single display configuration (laptop primary)
+            role                    - Cycle primary display (multi-monitor) or active display (mono)
             projector [mode]        - Setup projector configuration with scaling
         
         Projector modes:

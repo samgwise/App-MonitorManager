@@ -1,5 +1,7 @@
 unit module App::MonitorManager::Monitor;
 
+use JSON::Fast;
+
 class Display is export {
     has Str $.name;
     has Bool $.connected;
@@ -464,6 +466,210 @@ sub refresh-config() is export {
 
 sub send-notification($title, $message, $urgency = 'normal') is export {
     run('notify-send', '--urgency', $urgency, $title, $message);
+}
+
+# State file management for role cycling
+my $STATE-FILE = '/tmp/monitor-manager-state.json';
+
+sub load-monitor-state() is export {
+    # Load monitor state from transient file
+    return {} unless $STATE-FILE.IO.e;
+    
+    try {
+        my $json-content = slurp($STATE-FILE);
+        return from-json($json-content) // {};
+        CATCH {
+            default {
+                # If file is corrupted or unreadable, return empty state
+                return {};
+            }
+        }
+    }
+}
+
+sub save-monitor-state(%state) is export {
+    # Save monitor state to transient file
+    try {
+        my $json-content = to-json(%state);
+        spurt($STATE-FILE, $json-content);
+        return True;
+        CATCH {
+            default {
+                return False;
+            }
+        }
+    }
+}
+
+sub get-display-cycle-order(@displays) is export {
+    # Get consistent cycling order for displays
+    # Sort by name to ensure predictable order
+    my @connected = @displays.grep(*.connected);
+    return @connected.sort(*.name);
+}
+
+sub find-next-primary-display(@displays, $current-primary?) is export {
+    # Find the next display in cycling order
+    my @cycle-order = get-display-cycle-order(@displays);
+    return @cycle-order[0] unless $current-primary;
+    
+    # Find current position and get next
+    my $current-index = @cycle-order.first(*.name eq $current-primary.name, :k);
+    return @cycle-order[0] unless $current-index.defined;
+    
+    my $next-index = ($current-index + 1) % @cycle-order.elems;
+    return @cycle-order[$next-index];
+}
+
+sub cycle-display-role() is export {
+    # Main role cycling function
+    my @displays = get-displays();
+    my @connected = @displays.grep(*.connected);
+    my @active = @displays.grep(*.active);
+    
+    return False unless +@connected;
+    
+    # Load current state
+    my %state = load-monitor-state();
+    
+    # Determine current scenario
+    my $layout = analyze-display-layout(@displays);
+    my $current-primary = find-primary-display(@displays);
+    
+    if $layout<type> eq 'single' || +@connected == 1 {
+        # Mono setup: cycle which display is active
+        return cycle-mono-display-role(@displays, %state);
+    } else {
+        # Multi-monitor setup: cycle which display is primary
+        return cycle-multi-display-role(@displays, %state, $current-primary);
+    }
+}
+
+sub cycle-mono-display-role(@displays, %state) is export {
+    # Cycle active display in mono setup
+    my @connected = @displays.grep(*.connected);
+    return False unless +@connected > 1;  # Need at least 2 displays to cycle
+    
+    my $current-active = @displays.first(*.active);
+    my $next-primary = find-next-primary-display(@displays, $current-active);
+    
+    # Update state tracking
+    %state<last-mono-primary> = $next-primary.name;
+    %state<last-cycle-time> = time;
+    save-monitor-state(%state);
+    
+    # Configure mono setup with new primary
+    return set-mono-config($next-primary);
+}
+
+sub cycle-multi-display-role(@displays, %state, $current-primary?) is export {
+    # Cycle primary display in multi-monitor setup
+    my @connected = @displays.grep(*.connected);
+    return False unless +@connected > 1;
+    
+    my $next-primary = find-next-primary-display(@displays, $current-primary);
+    
+    # Update state tracking
+    %state<last-multi-primary> = $next-primary.name;
+    %state<last-cycle-time> = time;
+    save-monitor-state(%state);
+    
+    # Determine current layout and maintain it
+    my $layout = analyze-display-layout(@displays);
+    
+    if $layout<type> eq 'extended' {
+        # Maintain extended layout but change primary
+        return set-extended-config-with-primary($next-primary);
+    } elsif $layout<type> eq 'mirrored' {
+        # Maintain mirror layout but change primary
+        return set-mirror-config-with-primary($next-primary);
+    } else {
+        # Default to extended layout
+        return set-extended-config-with-primary($next-primary);
+    }
+}
+
+sub set-extended-config-with-primary($primary-display) is export {
+    # Set up extended display configuration with specific primary
+    my @connected = get-connected-displays();
+    return False unless @connected > 1;
+    
+    my @cmd = 'xrandr';
+    my $x-offset = 0;
+    
+    # Sort displays so primary comes first, others follow in order
+    my @ordered = @connected.sort({ $_.name eq $primary-display.name ?? 0 !! 1, $_.name });
+    
+    for @ordered -> $display {
+        @cmd.push: '--output', $display.name;
+        
+        if $display.preferred-mode {
+            @cmd.push: '--mode', $display.preferred-mode;
+        } else {
+            @cmd.push: '--auto';
+        }
+        
+        @cmd.push: '--pos', "{$x-offset}x0";
+        
+        # Set primary display
+        if $display.name eq $primary-display.name {
+            @cmd.push: '--primary';
+        }
+        
+        # Calculate offset for next display
+        if $display.preferred-mode && $display.preferred-mode ~~ /(\d+)x(\d+)/ {
+            $x-offset += $0.Int;
+        } else {
+            $x-offset += 1920; # fallback width
+        }
+    }
+    
+    my $result = run(|@cmd, :out, :err);
+    return $result.exitcode == 0;
+}
+
+sub set-mirror-config-with-primary($primary-display) is export {
+    # Set up mirror configuration with specific primary
+    my @connected = get-connected-displays();
+    return False unless @connected > 1;
+    
+    # Find the largest common resolution among all connected displays
+    my $mirror-resolution = find-largest-common-resolution(@connected);
+    
+    # Fall back to minimum preferred resolution if no common resolution found
+    if !$mirror-resolution {
+        my $min-pixels = Inf;
+        for @connected -> $display {
+            next unless $display.preferred-mode;
+            if $display.preferred-mode ~~ /(\d+)x(\d+)/ {
+                my $pixels = $0.Int * $1.Int;
+                if $pixels < $min-pixels {
+                    $min-pixels = $pixels;
+                    $mirror-resolution = $display.preferred-mode;
+                }
+            }
+        }
+    }
+    
+    return False unless $mirror-resolution;
+    
+    my @cmd = 'xrandr';
+    
+    for @connected -> $display {
+        @cmd.push: '--output', $display.name;
+        @cmd.push: '--mode', $mirror-resolution;
+        @cmd.push: '--pos', '0x0';
+        
+        # Set primary display
+        if $display.name eq $primary-display.name {
+            @cmd.push: '--primary';
+        } else {
+            @cmd.push: '--same-as', $primary-display.name;
+        }
+    }
+    
+    my $result = run(|@cmd, :out, :err);
+    return $result.exitcode == 0;
 }
 
 # Projector and scaling functionality
