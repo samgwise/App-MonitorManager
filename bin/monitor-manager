@@ -150,6 +150,99 @@ multi sub MAIN('role') {
     }
 }
 
+multi sub MAIN('dpi') {
+    # Show current DPI information and optimization recommendations
+    my @displays = get-displays();
+    my @connected = @displays.grep(*.connected);
+    
+    if @connected == 0 {
+        say "✗ No connected displays found";
+        send-notification("Monitor Manager", "No connected displays found", 'critical');
+        return;
+    }
+    
+    my %dpi-info = get-dpi-optimization-info(@connected);
+    
+    say "=== DPI Analysis ===";
+    say "";
+    
+    for %dpi-info<displays>.list -> $display {
+        say "Display: {$display<name>}";
+        say "  Resolution: {$display<resolution>}";
+        say "  Physical size: {$display<physical-size>}";
+        
+        if $display<calculated-dpi> > 0 {
+            say "  Calculated DPI: {$display<calculated-dpi>.fmt('%.1f')}";
+            say "  Display type: {$display<display-type>}";
+            say "  Recommended scaling: {$display<recommended-scaling>}x";
+            say "  Needs scaling: {$display<needs-scaling> ?? 'Yes' !! 'No'}";
+        } else {
+            say "  DPI: Cannot calculate (no physical dimensions)";
+        }
+        say "";
+    }
+    
+    if %dpi-info<needs-optimization> {
+        say "=== Recommendations ===";
+        say "Overall scaling needed: {%dpi-info<overall-scaling>}x";
+        say "Suggested X11 DPI: %dpi-info<recommendations><x11-dpi>";
+        say "Xrandr command: xrandr %dpi-info<recommendations><xrandr-dpi>";
+        say "Environment vars: %dpi-info<recommendations><environment>";
+        say "";
+        say "Run 'monitor-manager dpi apply' to apply optimization automatically.";
+    } else {
+        say "✓ No DPI optimization needed.";
+    }
+    
+    # Also send notification with summary
+    my $summary = "DPI Analysis Complete\n";
+    if %dpi-info<needs-optimization> {
+        $summary ~= "Optimization needed: {%dpi-info<overall-scaling>}x scaling\n";
+        $summary ~= "Suggested DPI: %dpi-info<recommendations><x11-dpi>";
+    } else {
+        $summary ~= "No optimization needed";
+    }
+    
+    send-notification("DPI Analysis", $summary, 'normal');
+}
+
+multi sub MAIN('dpi', 'apply', Str $target-dpi?) {
+    # Apply DPI optimization
+    my @connected = get-connected-displays();
+    
+    if @connected == 0 {
+        say "✗ No connected displays found";
+        send-notification("Monitor Manager", "No connected displays found", 'critical');
+        return;
+    }
+    
+    say "Applying DPI optimization...";
+    
+    my $success;
+    if $target-dpi {
+        say "Using manual DPI setting: $target-dpi";
+        $success = set-dpi-config($target-dpi);
+    } else {
+        say "Auto-detecting optimal DPI settings...";
+        $success = set-dpi-config();
+    }
+    
+    if $success {
+        say "✓ DPI optimization applied successfully";
+        
+        # Show updated information
+        my %dpi-info = get-dpi-optimization-info(@connected);
+        if %dpi-info<recommendations><x11-dpi> {
+            say "Applied DPI: %dpi-info<recommendations><x11-dpi>";
+        }
+        
+        send-notification("Monitor Manager", "DPI optimization applied successfully", 'normal');
+    } else {
+        say "✗ Failed to apply DPI optimization";
+        send-notification("Monitor Manager", "Failed to apply DPI optimization", 'critical');
+    }
+}
+
 multi sub MAIN('projector', Str $mode = 'native') {
     # Configure projector setup with scaling options
     my @connected = get-connected-displays();
@@ -231,6 +324,8 @@ multi sub MAIN() {
             mirror                  - Setup mirrored display configuration
             mono                    - Setup single display configuration (laptop primary)
             role                    - Cycle primary display (multi-monitor) or active display (mono)
+            dpi                     - Analyze display DPI and show optimization recommendations
+            dpi apply [target-dpi]  - Apply DPI optimization (auto-detect or manual DPI)
             projector [mode]        - Setup projector configuration with scaling
         
         Projector modes:
@@ -243,6 +338,9 @@ multi sub MAIN() {
             monitor-manager list
             monitor-manager multi
             monitor-manager mirror
+            monitor-manager dpi
+            monitor-manager dpi apply
+            monitor-manager dpi apply 144
             monitor-manager projector native
             monitor-manager projector scale-down
         USAGE

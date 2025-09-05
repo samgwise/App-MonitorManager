@@ -12,12 +12,16 @@ class Display is export {
     has Str @.available-modes is rw;
     has Str $.preferred-mode is rw;
     has Bool $.primary is rw;
+    has Numeric $.width-mm is rw;
+    has Numeric $.height-mm is rw;
+    has Numeric $.calculated-dpi is rw;
 
     method Str(--> Str) {
         my $status = $!connected ?? 'connected' !! 'disconnected';
         $status ~= ' (active)' if $!active;
         $status ~= ' (primary)' if $!primary;
-        return "$!name: $status - $!resolution @ $!position";
+        my $dpi-info = $!calculated-dpi ?? " (~{$!calculated-dpi.fmt('%.0f')} DPI)" !! '';
+        return "$!name: $status - $!resolution @ $!position$dpi-info";
     }
 }
 
@@ -36,9 +40,13 @@ sub parse-xrandr-output(Str $xrandr-output --> Array[Display]) is export {
                 active => False,
                 primary => False,
                 resolution => '',
-                position => '',
+                position => '0x0',
                 rotation => 'normal',
                 available-modes => [],
+                preferred-mode => '',
+                width-mm => 0.0,
+                height-mm => 0.0,
+                calculated-dpi => 0.0,
             );
             
             # Parse connection details if connected
@@ -55,6 +63,12 @@ sub parse-xrandr-output(Str $xrandr-output --> Array[Display]) is export {
                 
                 if $rest ~~ /(left|right|inverted|normal)/ {
                     $display.rotation = $0.Str;
+                }
+                
+                # Extract physical dimensions (e.g., "632mm x 360mm")
+                if $rest ~~ /(\d+)mm \s+ x \s+ (\d+)mm/ {
+                    $display.width-mm = $0.Rat;
+                    $display.height-mm = $1.Rat;
                 }
             }
             
@@ -78,7 +92,28 @@ sub parse-xrandr-output(Str $xrandr-output --> Array[Display]) is export {
 
 sub get-displays(--> Array[Display]) is export {
     my $xrandr-output = run('xrandr', '--query', :out).out.slurp-rest;
-    return parse-xrandr-output($xrandr-output);
+    my @displays = parse-xrandr-output($xrandr-output);
+    
+    # Get verbose output to extract physical dimensions for connected displays
+    for @displays.grep(*.connected) -> $display {
+        my $verbose-output = run('xrandr', '--verbose', :out).out.slurp-rest;
+        extract-physical-dimensions($display, $verbose-output);
+    }
+    
+    return Array[Display].new(@displays);
+}
+
+sub extract-physical-dimensions($display, $verbose-output) is export {
+    # Extract physical dimensions from verbose xrandr output
+    for $verbose-output.lines -> $line {
+        # Look for line like: "DP-1 connected primary 3840x2160+0+0 (0x663) normal (normal left inverted right x axis y axis) 632mm x 360mm"
+        # First check if this line is for the right display, then extract dimensions from the end
+        if $line.starts-with($display.name ~ ' connected') && $line ~~ /(\d+)mm \s+ x \s+ (\d+)mm \s* $/ {
+            $display.width-mm = $0.Rat;
+            $display.height-mm = $1.Rat;
+            last;
+        }
+    }
 }
 
 sub get-connected-displays(--> List) is export {
@@ -813,4 +848,174 @@ sub get-projector-status(@displays --> Hash) is export {
     }
     
     return %status;
+}
+
+# DPI optimization functionality
+sub calculate-display-dpi($display --> Numeric) is export {
+    # Calculate actual DPI based on resolution and physical dimensions
+    return 0.0 unless $display && $display.resolution && $display.width-mm && $display.height-mm;
+    
+    my ($width-px, $height-px) = parse-resolution($display.resolution);
+    return 0.0 unless $width-px && $height-px;
+    
+    # Convert mm to inches (1 inch = 25.4mm)
+    my $width-inches = $display.width-mm / 25.4;
+    my $height-inches = $display.height-mm / 25.4;
+    
+    # Calculate DPI for both axes and return the average
+    my $dpi-x = $width-px / $width-inches;
+    my $dpi-y = $height-px / $height-inches;
+    
+    return ($dpi-x + $dpi-y) / 2;
+}
+
+sub parse-resolution($resolution-str --> List) is export {
+    # Parse resolution string like "1920x1080" into width, height
+    return (0, 0) unless $resolution-str;
+    
+    if $resolution-str ~~ /(\d+)x(\d+)/ {
+        return ($0.Int, $1.Int);
+    }
+    
+    return (0, 0);
+}
+
+sub determine-optimal-dpi-scaling($dpi --> Numeric) is export {
+    # Determine optimal DPI scaling factor based on actual DPI
+    # Reference: 96 DPI is considered "standard" (100% scaling)
+    
+    return 1.0 unless $dpi > 0;
+    
+    my $base-dpi = 96.0;
+    my $scaling-factor = $dpi / $base-dpi;
+    
+    # Round to common scaling factors and apply sensible limits
+    given $scaling-factor {
+        when * < 1.2  { return 1.0; }   # No scaling for low DPI
+        when * < 1.4  { return 1.25; } # 125% scaling
+        when * < 1.75 { return 1.5; }  # 150% scaling
+        when * < 2.25 { return 2.0; }  # 200% scaling (HiDPI)
+        when * < 2.75 { return 2.5; }  # 250% scaling
+        when * < 3.5  { return 3.0; }  # 300% scaling
+        default       { return 4.0; }  # 400% scaling for very high DPI
+    }
+}
+
+sub classify-display-type($dpi --> Str) is export {
+    # Classify display based on DPI
+    given $dpi {
+        when * <= 0     { return 'unknown'; }
+        when * < 120    { return 'standard'; }
+        when * < 160    { return 'high'; }
+        when * < 240    { return 'very-high'; }
+        when * < 320    { return 'ultra-high'; }
+        default         { return 'extreme'; }
+    }
+}
+
+sub get-dpi-optimization-info(@displays --> Hash) is export {
+    # Analyze all displays and provide DPI optimization recommendations
+    my %info = (
+        displays => [],
+        recommendations => {},
+        overall-scaling => 1.0,
+        needs-optimization => False
+    );
+    
+    for @displays.grep(*.connected) -> $display {
+        # Calculate DPI if we have physical dimensions
+        if $display.width-mm && $display.height-mm {
+            my $dpi = calculate-display-dpi($display);
+            $display.calculated-dpi = $dpi;
+            
+            my $optimal-scaling = determine-optimal-dpi-scaling($dpi);
+            my $display-type = classify-display-type($dpi);
+            
+            my %display-info = (
+                name => $display.name,
+                resolution => $display.resolution,
+                physical-size => "{$display.width-mm.fmt('%.0f')}mm x {$display.height-mm.fmt('%.0f')}mm",
+                calculated-dpi => $dpi,
+                display-type => $display-type,
+                recommended-scaling => $optimal-scaling,
+                needs-scaling => $optimal-scaling > 1.0
+            );
+            
+            %info<displays>.push: %display-info;
+            
+            # Track if any display needs optimization
+            if $optimal-scaling > 1.0 {
+                %info<needs-optimization> = True;
+                %info<overall-scaling> = max(%info<overall-scaling>, $optimal-scaling);
+            }
+        } else {
+            # No physical dimensions available
+            my %display-info = (
+                name => $display.name,
+                resolution => $display.resolution,
+                physical-size => 'unknown',
+                calculated-dpi => 0.0,
+                display-type => 'unknown',
+                recommended-scaling => 1.0,
+                needs-scaling => False
+            );
+            
+            %info<displays>.push: %display-info;
+        }
+    }
+    
+    # Generate recommendations
+    if %info<needs-optimization> {
+        %info<recommendations><x11-dpi> = (%info<overall-scaling> * 96).fmt('%.0f');
+        %info<recommendations><xrandr-dpi> = "--dpi {(%info<overall-scaling> * 96).fmt('%.0f')}";
+        %info<recommendations><environment> = "export GDK_SCALE={%info<overall-scaling>}; export QT_SCALE_FACTOR={%info<overall-scaling>}";
+    }
+    
+    return %info;
+}
+
+sub apply-dpi-optimization(@displays, $force-dpi? --> Bool) is export {
+    # Apply DPI optimization by setting appropriate xrandr DPI
+    my %dpi-info = get-dpi-optimization-info(@displays);
+    
+    return True unless %dpi-info<needs-optimization>;
+    
+    my $target-dpi = $force-dpi // %dpi-info<recommendations><x11-dpi>;
+    
+    # Use xrandr to set the DPI
+    my @cmd = 'xrandr', '--dpi', $target-dpi;
+    
+    my $result = run(|@cmd, :out, :err);
+    
+    if $result.exitcode == 0 {
+        # Update X11 resources as well for better compatibility
+        my $xrdb-cmd = run('which', 'xrdb', :out);
+        if $xrdb-cmd.exitcode == 0 {
+            my $xrdb-input = "Xft.dpi: $target-dpi";
+            my $xrdb-result = run('xrdb', '-merge', :in, :out, :err);
+            $xrdb-result.in.say($xrdb-input);
+            $xrdb-result.in.close;
+        }
+        return True;
+    }
+    
+    return False;
+}
+
+sub set-dpi-config($target-dpi = '') is export {
+    # Set DPI configuration for current displays
+    my @displays = get-displays();
+    my @connected = @displays.grep(*.connected);
+    
+    return False unless @connected;
+    
+    if $target-dpi {
+        # Use manually specified DPI
+        my @cmd = 'xrandr', '--dpi', $target-dpi;
+        my $result = run(|@cmd, :out, :err);
+        return $result.exitcode == 0;
+    } else {
+        # Auto-detect optimal DPI
+        return apply-dpi-optimization(@connected);
+    }
 }

@@ -1,0 +1,379 @@
+#!/usr/bin/env raku
+
+use v6.d;
+use Test;
+use lib 'lib';
+use App::MonitorManager::Monitor;
+
+plan 12;
+
+# Feature: DPI Calculation
+subtest 'DPI calculation from resolution and physical dimensions', {
+    plan 6;
+    
+    # Create a test display with known dimensions
+    my $display = Display.new(
+        name => 'TEST-1',
+        connected => True,
+        active => True,
+        resolution => '3840x2160',
+        width-mm => 632.0,
+        height-mm => 360.0,
+        calculated-dpi => 0.0
+    );
+    
+    my $calculated-dpi = calculate-display-dpi($display);
+    
+    ok $calculated-dpi > 0, 'DPI calculation returns positive value';
+    is-approx $calculated-dpi, 154.8, :rel-tol(1.0), 'DPI calculation is accurate for 4K 27-inch display';
+    
+    # Test with different resolutions
+    $display.resolution = '1920x1080';
+    my $fhd-dpi = calculate-display-dpi($display);
+    ok $fhd-dpi < $calculated-dpi, 'Lower resolution gives lower DPI';
+    is-approx $fhd-dpi, 77.4, :rel-tol(1.0), 'FHD DPI calculation correct';
+    
+    # Test with missing dimensions
+    $display.width-mm = 0;
+    my $no-dims-dpi = calculate-display-dpi($display);
+    is $no-dims-dpi, 0.0, 'Returns 0 when physical dimensions missing';
+    
+    # Test with invalid resolution
+    $display.width-mm = 632;
+    $display.resolution = 'invalid';
+    my $invalid-res-dpi = calculate-display-dpi($display);
+    is $invalid-res-dpi, 0.0, 'Returns 0 for invalid resolution';
+};
+
+subtest 'Resolution parsing', {
+    plan 5;
+    
+    my ($width, $height) = parse-resolution('1920x1080');
+    is $width, 1920, 'Parse width correctly';
+    is $height, 1080, 'Parse height correctly';
+    
+    my ($w2, $h2) = parse-resolution('3840x2160');
+    is $w2, 3840, 'Parse 4K width correctly';
+    is $h2, 2160, 'Parse 4K height correctly';
+    
+    my ($w3, $h3) = parse-resolution('invalid');
+    is $w3, 0, 'Invalid resolution returns 0';
+};
+
+subtest 'DPI scaling determination', {
+    plan 7;
+    
+    is determine-optimal-dpi-scaling(96.0), 1.0, 'Standard DPI needs no scaling';
+    is determine-optimal-dpi-scaling(110.0), 1.0, 'Slightly high DPI needs no scaling';
+    is determine-optimal-dpi-scaling(120.0), 1.25, 'High DPI gets 1.25x scaling';
+    is determine-optimal-dpi-scaling(144.0), 1.5, 'Very high DPI gets 1.5x scaling';
+    is determine-optimal-dpi-scaling(192.0), 2.0, 'Retina DPI gets 2x scaling';
+    is determine-optimal-dpi-scaling(288.0), 3.0, 'Ultra high DPI gets 3x scaling';
+    is determine-optimal-dpi-scaling(0), 1.0, 'Invalid DPI returns 1.0 scaling';
+};
+
+subtest 'Display type classification', {
+    plan 6;
+    
+    is classify-display-type(96), 'standard', '96 DPI is standard';
+    is classify-display-type(110), 'standard', '110 DPI is standard';
+    is classify-display-type(144), 'high', '144 DPI is high';
+    is classify-display-type(192), 'very-high', '192 DPI is very-high';
+    is classify-display-type(288), 'ultra-high', '288 DPI is ultra-high';
+    is classify-display-type(400), 'extreme', '400 DPI is extreme';
+};
+
+subtest 'Physical dimension extraction from xrandr verbose output', {
+    plan 4;
+    
+    my $test-display = Display.new(
+        name => 'DP-1',
+        connected => True,
+        width-mm => 0,
+        height-mm => 0
+    );
+    
+    my $verbose-output = q:to/OUTPUT/;
+        DP-1 connected primary 3840x2160+0+0 (0x663) normal (normal left inverted right x axis y axis) 632mm x 360mm
+            Identifier: 0x42
+            Timestamp:  31417488
+        HDMI-1 disconnected (normal left inverted right x axis y axis)
+        OUTPUT
+    
+    extract-physical-dimensions($test-display, $verbose-output);
+    
+    is $test-display.width-mm, 632, 'Width extracted correctly';
+    is $test-display.height-mm, 360, 'Height extracted correctly';
+    
+    # Test with non-matching display name
+    my $test-display2 = Display.new(
+        name => 'eDP-1',
+        connected => True,
+        width-mm => 0,
+        height-mm => 0
+    );
+    
+    extract-physical-dimensions($test-display2, $verbose-output);
+    is $test-display2.width-mm, 0, 'Non-matching display width unchanged';
+    is $test-display2.height-mm, 0, 'Non-matching display height unchanged';
+};
+
+subtest 'DPI optimization info generation', {
+    plan 8;
+    
+    my @test-displays = [
+        Display.new(
+            name => 'DP-1',
+            connected => True,
+            active => True,
+            resolution => '3840x2160',
+            width-mm => 632,
+            height-mm => 360,
+            calculated-dpi => 0.0
+        ),
+        Display.new(
+            name => 'eDP-1',
+            connected => True,
+            active => True,
+            resolution => '1920x1080',
+            width-mm => 344,
+            height-mm => 193,
+            calculated-dpi => 0.0
+        ),
+        Display.new(
+            name => 'HDMI-1',
+            connected => False,
+            active => False,
+            resolution => '',
+            width-mm => 0,
+            height-mm => 0,
+            calculated-dpi => 0.0
+        )
+    ];
+    
+    my %dpi-info = get-dpi-optimization-info(@test-displays);
+    
+    ok %dpi-info<displays>.defined, 'Returns displays array';
+    is +%dpi-info<displays>, 2, 'Processes only connected displays';
+    ok %dpi-info<needs-optimization>, 'Detects need for optimization';
+    ok %dpi-info<overall-scaling> > 1.0, 'Calculates scaling factor';
+    
+    # Check recommendations
+    ok %dpi-info<recommendations><x11-dpi>.defined, 'Provides X11 DPI recommendation';
+    ok %dpi-info<recommendations><xrandr-dpi>.defined, 'Provides xrandr DPI recommendation';
+    ok %dpi-info<recommendations><environment>.defined, 'Provides environment variables recommendation';
+    
+    # Check individual display info
+    my %first-display = %dpi-info<displays>[0];
+    ok %first-display<calculated-dpi> > 0, 'Calculates DPI for displays with dimensions';
+};
+
+subtest 'Display string representation with DPI', {
+    plan 3;
+    
+    my $display = Display.new(
+        name => 'DP-1',
+        connected => True,
+        active => True,
+        primary => True,
+        resolution => '3840x2160',
+        position => '0x0',
+        calculated-dpi => 154.8
+    );
+    
+    my $str = $display.Str;
+    like $str, /DP\-1/, 'Contains display name';
+    like $str, /connected/, 'Contains connection status';
+    like $str, /155 \s+ DPI/, 'Contains DPI information';
+};
+
+subtest 'Edge cases and error handling', {
+    plan 5;
+    
+    # Test with empty displays array
+    my %empty-info = get-dpi-optimization-info([]);
+    is +%empty-info<displays>, 0, 'Handles empty display array';
+    nok %empty-info<needs-optimization>, 'No optimization needed for empty array';
+    
+    # Test with displays without physical dimensions
+    my @no-dims-displays = [
+        Display.new(
+            name => 'VGA-1',
+            connected => True,
+            active => True,
+            resolution => '1024x768',
+            width-mm => 0,
+            height-mm => 0
+        )
+    ];
+    
+    my %no-dims-info = get-dpi-optimization-info(@no-dims-displays);
+    is +%no-dims-info<displays>, 1, 'Processes displays without dimensions';
+    is %no-dims-info<displays>[0]<display-type>, 'unknown', 'Marks display type as unknown';
+    nok %no-dims-info<needs-optimization>, 'No optimization for displays without dimensions';
+};
+
+subtest 'xrandr output parsing with physical dimensions', {
+    plan 4;
+    
+    my $test-output = q:to/OUTPUT/;
+        Screen 0: minimum 320 x 200, current 3840 x 2160, maximum 16384 x 16384
+        DP-1 connected primary 3840x2160+0+0 (normal left inverted right x axis y axis) 632mm x 360mm
+           3840x2160     60.00*+  60.00    59.94
+           1920x1080     60.00
+        eDP-1 connected 1920x1080+3840+0 (normal left inverted right x axis y axis) 344mm x 193mm
+           1920x1080     60.02*+  59.96
+        HDMI-1 disconnected (normal left inverted right x axis y axis)
+        OUTPUT
+    
+    my @displays = parse-xrandr-output($test-output);
+    
+    is +@displays, 3, 'Parsed correct number of displays';
+    
+    my $dp1 = @displays.first(*.name eq 'DP-1');
+    ok $dp1.defined, 'Found DP-1 display';
+    # Note: Physical dimensions are parsed in verbose mode, not standard output
+    # This test verifies the parsing structure is ready for dimension extraction
+    
+    my $edp = @displays.first(*.name eq 'eDP-1');
+    ok $edp.defined, 'Found eDP-1 display';
+    is $edp.position, '3840x0', 'Position parsed correctly';
+};
+
+subtest 'DPI calculation accuracy tests', {
+    plan 6;
+    
+    # Test common monitor configurations
+    my $laptop-display = Display.new(
+        name => 'eDP-1',
+        resolution => '1920x1080',
+        width-mm => 344,
+        height-mm => 193
+    );
+    
+    my $laptop-dpi = calculate-display-dpi($laptop-display);
+    is-approx $laptop-dpi, 142, :rel-tol(1.0), 'Laptop FHD display DPI calculation';
+    
+    # 4K 27-inch monitor
+    my $monitor4k = Display.new(
+        name => 'DP-1',
+        resolution => '3840x2160',
+        width-mm => 597,
+        height-mm => 336
+    );
+    
+    my $monitor-dpi = calculate-display-dpi($monitor4k);
+    is-approx $monitor-dpi, 164, :rel-tol(1.0), '4K 27-inch monitor DPI calculation';
+    
+    # Standard 1080p 24-inch monitor
+    my $standard-monitor = Display.new(
+        name => 'HDMI-1',
+        resolution => '1920x1080',
+        width-mm => 531,
+        height-mm => 298
+    );
+    
+    my $standard-dpi = calculate-display-dpi($standard-monitor);
+    is-approx $standard-dpi, 92, :rel-tol(1.0), 'Standard 1080p 24-inch monitor DPI';
+    
+    # Large 4K TV (55-inch)
+    my $tv4k = Display.new(
+        name => 'HDMI-2',
+        resolution => '3840x2160',
+        width-mm => 1210,
+        height-mm => 680
+    );
+    
+    my $tv-dpi = calculate-display-dpi($tv4k);
+    is-approx $tv-dpi, 81, :rel-tol(1.0), 'Large 4K TV DPI calculation';
+    
+    # Very high DPI display (like MacBook Pro Retina)
+    my $retina-display = Display.new(
+        name => 'eDP-2',
+        resolution => '2880x1800',
+        width-mm => 331,
+        height-mm => 207
+    );
+    
+    my $retina-dpi = calculate-display-dpi($retina-display);
+    is-approx $retina-dpi, 222, :rel-tol(1.0), 'Retina display DPI calculation';
+    
+    # Test aspect ratio independence
+    # Same physical size but different aspect ratio should give similar DPI
+    my $ultrawide = Display.new(
+        name => 'DP-2',
+        resolution => '3440x1440',
+        width-mm => 798,
+        height-mm => 334
+    );
+    
+    my $ultrawide-dpi = calculate-display-dpi($ultrawide);
+    is-approx $ultrawide-dpi, 110, :rel-tol(1.0), 'Ultrawide monitor DPI calculation';
+};
+
+subtest 'Scaling recommendations for different DPI ranges', {
+    plan 8;
+    
+    # Test boundary conditions for scaling decisions
+    is determine-optimal-dpi-scaling(95.0), 1.0, 'Just below 96 DPI gets no scaling';
+    is determine-optimal-dpi-scaling(115.0), 1.0, 'Just below 120 DPI threshold gets no scaling';
+    is determine-optimal-dpi-scaling(120.0), 1.25, 'Exactly 120 DPI gets 1.25x scaling';
+    is determine-optimal-dpi-scaling(134.0), 1.25, 'Mid-range high DPI gets 1.25x scaling';
+    is determine-optimal-dpi-scaling(144.0), 1.5, 'Common high DPI gets 1.5x scaling';
+    is determine-optimal-dpi-scaling(192.0), 2.0, '2x pixel density gets 2x scaling';
+    is determine-optimal-dpi-scaling(240.0), 2.5, 'Very high DPI gets 2.5x scaling';
+    is determine-optimal-dpi-scaling(384.0), 4.0, 'Extreme DPI gets maximum 4x scaling';
+};
+
+subtest 'Integration test with realistic multi-monitor setup', {
+    plan 6;
+    
+    my @multi-displays = [
+        # High DPI laptop display
+        Display.new(
+            name => 'eDP-1',
+            connected => True,
+            active => True,
+            resolution => '2880x1800',
+            width-mm => 331,
+            height-mm => 207,
+            primary => True
+        ),
+        # Standard external monitor
+        Display.new(
+            name => 'DP-1',
+            connected => True,
+            active => True,
+            resolution => '1920x1080',
+            width-mm => 531,
+            height-mm => 298,
+            primary => False
+        ),
+        # Disconnected display
+        Display.new(
+            name => 'HDMI-1',
+            connected => False,
+            active => False,
+            resolution => ''
+        )
+    ];
+    
+    my %info = get-dpi-optimization-info(@multi-displays);
+    
+    is +%info<displays>, 2, 'Processes only connected displays';
+    ok %info<needs-optimization>, 'Detects optimization need in mixed DPI setup';
+    ok %info<overall-scaling> >= 2.0, 'Uses scaling appropriate for highest DPI display';
+    
+    # Verify individual display analysis
+    my %laptop = %info<displays>.first({ .<name> eq 'eDP-1' });
+    my %monitor = %info<displays>.first({ .<name> eq 'DP-1' });
+    
+    ok %laptop<needs-scaling>, 'High DPI laptop display needs scaling';
+    nok %monitor<needs-scaling>, 'Standard monitor doesn\'t need scaling';
+    
+    # Check that recommendations account for highest DPI display
+    my $recommended-dpi = %info<recommendations><x11-dpi>;
+    ok $recommended-dpi > 150, 'Recommended DPI accounts for high DPI display';
+};
+
+done-testing;

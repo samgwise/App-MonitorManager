@@ -9,6 +9,7 @@ A Raku-based monitor configuration manager using xrandr for Linux systems.
 - **Multi-monitor setup**: Configure displays side-by-side at their native resolutions
 - **Mirror displays**: Set up mirrored displays using the largest common resolution available to all displays
 - **Single display mode**: Use only one display (prioritizes laptop displays)
+- **DPI optimization**: Automatically detect and optimize DPI settings for high-resolution displays
 
 ## Installation
 
@@ -37,6 +38,15 @@ A Raku-based monitor configuration manager using xrandr for Linux systems.
 
 # Set up single display configuration (laptop display primary)
 ./bin/monitor-manager.raku mono
+
+# Analyze current DPI settings and get optimization recommendations
+./bin/monitor-manager.raku dpi
+
+# Apply automatic DPI optimization based on detected display characteristics
+./bin/monitor-manager.raku dpi apply
+
+# Apply specific DPI setting manually
+./bin/monitor-manager.raku dpi apply 144
 ```
 
 ## Requirements
@@ -59,6 +69,8 @@ The application uses `xrandr` to:
 - **multi**: Places displays side-by-side at their preferred resolutions
 - **mirror**: Sets all displays to the largest common resolution (shared by all displays) at position 0x0, with fallback to lowest resolution if no common resolution found
 - **mono**: Turns off all displays except the primary one (prefers laptop displays)
+- **dpi**: Analyzes connected displays and provides DPI optimization recommendations based on physical dimensions and resolution
+- **dpi apply**: Applies optimal DPI settings automatically or accepts manual DPI specification
 
 ## Project Structure
 
@@ -78,9 +90,10 @@ App::MonitorManager/
 
 The core functionality is contained in the `App::MonitorManager::Monitor` module, which provides:
 
-- `Display` class for representing monitor information
+- `Display` class for representing monitor information (including physical dimensions and calculated DPI)
 - Functions for querying display status (`get-displays`, `get-connected-displays`, etc.)
 - Functions for configuring displays (`set-multi-monitor-config`, `set-mirror-config`, etc.)
+- DPI calculation and optimization functions (`calculate-display-dpi`, `get-dpi-optimization-info`, `apply-dpi-optimization`)
 - Notification support via `send-notification`
 
 ## License
